@@ -59,4 +59,4 @@ This targets standard Source-engine NPC entities (`IsNPC()`). It does not direct
 
 ## Data and performance
 
-The server owns route editing and NPC movement. Clients receive route data for visualization. NPC movement is checked on a lightweight half-second timer; the addon does not create a Think hook for every NPC.
+The server owns route editing and NPC movement. Clients receive route data for visualization. Route movement is updated at 20 Hz for smoother, controlled movement; the addon uses one shared server timer rather than a Think hook for every NPC.
