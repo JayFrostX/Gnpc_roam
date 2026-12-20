@@ -3,7 +3,7 @@ if SERVER then
 end
 
 NPCROAM = NPCROAM or {}
-NPCROAM.Version = "1.0.0"
+NPCROAM.Version = "1.0.1"
 NPCROAM.Routes = NPCROAM.Routes or {}
 NPCROAM.Active = NPCROAM.Active or {}
 
@@ -102,8 +102,29 @@ if SERVER then
         return true
     end
 
+    -- Hostile NPCs must be left entirely to their normal combat AI.
+    -- Check both the NPC's current enemy and its disposition toward every player.
+    local function isHostileToPlayers(npc)
+        if not IsValid(npc) then return false end
+
+        if npc.GetEnemy then
+            local enemy = npc:GetEnemy()
+            if IsValid(enemy) and enemy:IsPlayer() then return true end
+        end
+
+        if npc.Disposition and D_HT then
+            for _, ply in ipairs(player.GetAll()) do
+                if IsValid(ply) and npc:Disposition(ply) == D_HT then
+                    return true
+                end
+            end
+        end
+
+        return false
+    end
+
     local function isRoamableNPC(ent)
-        return IsValid(ent) and ent:IsNPC() and ent:Health() > 0
+        return IsValid(ent) and ent:IsNPC() and ent:Health() > 0 and not isHostileToPlayers(ent)
     end
 
     local function nearestRoute(position)
@@ -175,8 +196,12 @@ if SERVER then
 
     timer.Create("NPCROAM_Update", 0.5, 0, function()
         for npc, state in pairs(NPCROAM.Active) do
-            if not isRoamableNPC(npc) then
+            if not IsValid(npc) or npc:Health() <= 0 then
                 NPCROAM.Active[npc] = nil
+            elseif isHostileToPlayers(npc) then
+                -- Stop issuing roam schedules as soon as this NPC becomes hostile.
+                NPCROAM.Active[npc] = nil
+                npc.NPCROAM_Route = nil
             elseif state.mode == "random" then
                 if CurTime() >= state.nextMove then
                     local wanderSchedule = SCHED_IDLE_WANDER or SCHED_IDLE_STAND
