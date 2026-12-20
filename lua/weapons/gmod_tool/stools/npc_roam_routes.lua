@@ -24,7 +24,21 @@ function TOOL:LeftClick(trace)
     end
 
     if not trace.Hit or trace.HitSky then return false end
-    local index = NPCROAM.AddWaypoint(route, trace.HitPos + trace.HitNormal * 2)
+
+    -- Snap the click location down onto walkable ground so points do not end
+    -- up floating on walls, props, or uneven surfaces.
+    local ground = util.TraceLine({
+        start = trace.HitPos + Vector(0, 0, 48),
+        endpos = trace.HitPos - Vector(0, 0, 512),
+        filter = self:GetOwner(),
+        mask = MASK_SOLID
+    })
+    if not ground.Hit or ground.HitSky or ground.HitNormal.z < 0.45 then
+        self:GetOwner():ChatPrint("[NPC Roam] Aim at a floor or walkable surface to place a waypoint.")
+        return false
+    end
+
+    local index = NPCROAM.AddWaypoint(route, ground.HitPos + ground.HitNormal * 2)
     self:GetOwner():ChatPrint("[NPC Roam] Added waypoint " .. index .. " to route: " .. route)
     return true
 end
@@ -59,15 +73,15 @@ end
 
 if CLIENT then
     language.Add("tool.npc_roam_routes.name", "NPC Roam Routes")
-    language.Add("tool.npc_roam_routes.desc", "Create persistent NPC walking paths and assign NPCs to them.")
+    language.Add("tool.npc_roam_routes.desc", "Create exact point-to-point NPC walking paths without requiring a navmesh.")
     language.Add("tool.npc_roam_routes.0", "Left-click ground: add waypoint | Left-click NPC: assign route | Right-click ground: remove nearest waypoint | Right-click NPC: stop roaming")
 
     function TOOL:BuildCPanel(panel)
-        panel:Help("Create walking routes for NPCs. Waypoints are saved per map.")
+        panel:Help("Create point-to-point walking routes. This system does not require a navmesh; NPCs move between saved ground points using collision checks.")
         panel:TextEntry("Route name", "npc_roam_routes_route")
-        panel:Help("Left-click the ground in order to draw the route. NPCs automatically use the nearest route when they spawn.")
+        panel:Help("Left-click walkable ground in the exact order you want the NPC to travel. NPCs move directly between these points without using navmesh navigation.")
         panel:Help("Left-click an NPC to assign the selected route directly. Right-click an NPC to stop it roaming.")
-        panel:Help("Right-click near a waypoint to delete it. Use the same route name to continue editing an existing route.")
+        panel:Help("Right-click near a waypoint to delete it. NPCs stop at solid obstacles rather than routing around them, so place points around walls and objects.")
     end
 
     function TOOL:DrawToolScreen(width, height)
