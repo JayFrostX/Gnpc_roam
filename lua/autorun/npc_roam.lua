@@ -119,6 +119,14 @@ if SERVER then
         return chosenName
     end
 
+    -- NPCs without an assigned route use the engine's idle-wander schedule.
+    function NPCROAM.StartRandomRoam(npc)
+        if not isRoamableNPC(npc) then return false end
+        NPCROAM.Active[npc] = { mode = "random", nextMove = 0 }
+        npc.NPCROAM_Route = nil
+        return true
+    end
+
     function NPCROAM.AssignNPC(npc, routeName)
         if not isRoamableNPC(npc) then return false end
         routeName = cleanRouteName(routeName)
@@ -126,6 +134,7 @@ if SERVER then
         if not points or #points == 0 then return false end
 
         NPCROAM.Active[npc] = {
+            mode = "route",
             route = routeName,
             index = 1,
             nextMove = 0,
@@ -156,7 +165,7 @@ if SERVER then
             if not isRoamableNPC(ent) then return end
             if ent.NPCROAM_Disabled then return end
             local route = nearestRoute(ent:GetPos())
-            if route then NPCROAM.AssignNPC(ent, route) end
+            if route then NPCROAM.AssignNPC(ent, route) else NPCROAM.StartRandomRoam(ent) end
         end)
     end)
 
@@ -168,10 +177,16 @@ if SERVER then
         for npc, state in pairs(NPCROAM.Active) do
             if not isRoamableNPC(npc) then
                 NPCROAM.Active[npc] = nil
+            elseif state.mode == "random" then
+                if CurTime() >= state.nextMove then
+                    local wanderSchedule = SCHED_IDLE_WANDER or SCHED_IDLE_STAND
+                    if wanderSchedule then npc:SetSchedule(wanderSchedule) end
+                    state.nextMove = CurTime() + math.Rand(8, 14)
+                end
             else
                 local points = NPCROAM.Routes[state.route]
                 if not points or #points == 0 then
-                    NPCROAM.UnassignNPC(npc)
+                    NPCROAM.StartRandomRoam(npc)
                 elseif CurTime() >= state.nextMove then
                     local target = points[state.index]
                     if not target then
@@ -204,7 +219,7 @@ if SERVER then
             for _, ent in ipairs(ents.GetAll()) do
                 if isRoamableNPC(ent) and not ent.NPCROAM_Disabled then
                     local route = nearestRoute(ent:GetPos())
-                    if route then NPCROAM.AssignNPC(ent, route) end
+                    if route then NPCROAM.AssignNPC(ent, route) else NPCROAM.StartRandomRoam(ent) end
                 end
             end
         end)
