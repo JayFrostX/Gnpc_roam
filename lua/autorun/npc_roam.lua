@@ -140,6 +140,60 @@ if SERVER then
         return chosenName
     end
 
+    -- Preserve and restore the exact sequence used by each NPC model.
+    -- Direct SetPos movement does not drive Source's normal locomotion state,
+    -- so routed NPCs need their model's actual walk sequence selected explicitly.
+    local function captureNPCAnimation(npc)
+        return {
+            originalActivity = npc:GetActivity(),
+            originalSequence = npc:GetSequence(),
+            originalCycle = npc:GetCycle(),
+            originalPlaybackRate = npc:GetPlaybackRate(),
+            originalAutomaticFrameAdvance = npc.AutomaticFrameAdvance
+        }
+    end
+
+    local function restoreNPCAnimation(npc, state)
+        if not IsValid(npc) or not state then return end
+
+        if state.originalSequence and state.originalSequence >= 0 then
+            npc:ResetSequence(state.originalSequence)
+            if state.originalCycle then npc:SetCycle(state.originalCycle) end
+        elseif state.originalActivity and npc.SetActivity then
+            npc:SetActivity(state.originalActivity)
+        end
+
+        if state.originalPlaybackRate ~= nil then
+            npc:SetPlaybackRate(state.originalPlaybackRate)
+        end
+        if npc.SetAutomaticFrameAdvance and state.originalAutomaticFrameAdvance ~= nil then
+            npc:SetAutomaticFrameAdvance(state.originalAutomaticFrameAdvance)
+        end
+    end
+
+    local function startWalkAnimation(npc, state)
+        if state.walkSequenceSet then return end
+
+        local sequence = -1
+        if npc.SelectWeightedSequence and ACT_WALK then
+            sequence = npc:SelectWeightedSequence(ACT_WALK) or -1
+        end
+
+        if sequence >= 0 then
+            npc:ResetSequence(sequence)
+            npc:SetCycle(0)
+            npc:SetPlaybackRate(1)
+            if npc.SetAutomaticFrameAdvance then
+                npc:SetAutomaticFrameAdvance(true)
+            end
+            state.walkSequenceSet = true
+            state.walkSequence = sequence
+        elseif npc.SetActivity and ACT_WALK then
+            -- Fallback for scripted NPCs whose models do not expose a walk sequence.
+            npc:SetActivity(ACT_WALK)
+        end
+    end
+
     -- NPCs without an assigned route use the engine's idle-wander schedule.
     function NPCROAM.StartRandomRoam(npc)
         if not isRoamableNPC(npc) then return false end
@@ -155,6 +209,12 @@ if SERVER then
         local points = NPCROAM.Routes[routeName]
         if not points or #points == 0 then return false end
 
+        local previousState = NPCROAM.Active[npc]
+        local animation = previousState and previousState.originalSequence ~= nil
+            and previousState
+            or captureNPCAnimation(npc)
+
+        restoreNPCAnimation(npc, previousState)
         NPCROAM.Active[npc] = {
             mode = "route",
             route = routeName,
@@ -163,27 +223,19 @@ if SERVER then
             lastPosition = npc:GetPos(),
             stuckSince = CurTime(),
             speed = 105,
-            originalActivity = npc:GetActivity(),
-            originalSequence = npc:GetSequence(),
-            originalCycle = npc:GetCycle(),
-            originalPlaybackRate = npc:GetPlaybackRate()
+            originalActivity = animation.originalActivity,
+            originalSequence = animation.originalSequence,
+            originalCycle = animation.originalCycle,
+            originalPlaybackRate = animation.originalPlaybackRate,
+            originalAutomaticFrameAdvance = animation.originalAutomaticFrameAdvance
         }
-        -- Clear any previous engine schedule. Route movement is driven directly
-        -- by collision-checked hull traces and does not require a navmesh.
+
+        -- Prevent the NPC's old AI schedule from immediately replacing our
+        -- explicitly selected model walk sequence.
         if npc.SetSchedule and SCHED_NONE then npc:SetSchedule(SCHED_NONE) end
+        startWalkAnimation(npc, NPCROAM.Active[npc])
         npc.NPCROAM_Route = routeName
         return true
-    end
-
-    local function restoreNPCAnimation(npc, state)
-        if not IsValid(npc) or not state then return end
-        if state.originalActivity and npc.SetActivity then
-            npc:SetActivity(state.originalActivity)
-        elseif state.originalSequence and state.originalSequence >= 0 then
-            npc:ResetSequence(state.originalSequence)
-            if state.originalCycle then npc:SetCycle(state.originalCycle) end
-        end
-        if state.originalPlaybackRate then npc:SetPlaybackRate(state.originalPlaybackRate) end
     end
 
     function NPCROAM.UnassignNPC(npc)
@@ -260,12 +312,13 @@ if SERVER then
         npc:SetAngles(Angle(0, direction:Angle().y, 0))
         npc:SetPos(floorPos)
 
-        -- Use the model's activity system rather than forcing a guessed
-        -- sequence index. Different NPC models have different sequence layouts.
-        if npc.SetActivity and ACT_WALK and state.currentActivity ~= ACT_WALK then
-            npc:SetActivity(ACT_WALK)
-            state.currentActivity = ACT_WALK
+        -- Reassert the model-specific walk sequence if an NPC AI update replaced it.
+        if not state.walkSequenceSet or npc:GetSequence() ~= state.walkSequence then
+            state.walkSequenceSet = false
+            startWalkAnimation(npc, state)
         end
+        if npc.SetAutomaticFrameAdvance then npc:SetAutomaticFrameAdvance(true) end
+        npc:SetPlaybackRate(1)
 
         state.lastPosition = floorPos
         state.stuckSince = CurTime()
