@@ -272,7 +272,7 @@ if SERVER then
         NPCROAM.Active[ent] = nil
     end)
 
-    timer.Create("NPCROAM_Update", 0.5, 0, function()
+    timer.Create("NPCROAM_Update", 0.05, 0, function()
         for npc, state in pairs(NPCROAM.Active) do
             if not IsValid(npc) or npc:Health() <= 0 then
                 NPCROAM.Active[npc] = nil
@@ -302,7 +302,7 @@ if SERVER then
                         if state.index > #points then state.index = 1 end
                         state.nextMove = CurTime() + 0.05
                     else
-                        moveNPC(npc, state, target, 0.1)
+                        moveNPC(npc, state, target, 0.05)
                         -- If geometry blocks this segment, keep the NPC at the
                         -- obstruction instead of skipping ahead to a different point.
                         if state.blockedSince and CurTime() - state.blockedSince > 12 then
