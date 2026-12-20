@@ -161,7 +161,10 @@ if SERVER then
             nextMove = 0,
             lastPosition = npc:GetPos(),
             stuckSince = CurTime(),
-            speed = 105
+            speed = 105,
+            originalSequence = npc:GetSequence(),
+            originalCycle = npc:GetCycle(),
+            originalPlaybackRate = npc:GetPlaybackRate()
         }
         -- Clear any previous engine schedule. Route movement is driven directly
         -- by collision-checked hull traces and does not require a navmesh.
@@ -170,8 +173,19 @@ if SERVER then
         return true
     end
 
+    local function restoreNPCAnimation(npc, state)
+        if not IsValid(npc) or not state then return end
+        if state.originalSequence and state.originalSequence >= 0 then
+            npc:ResetSequence(state.originalSequence)
+            if state.originalCycle then npc:SetCycle(state.originalCycle) end
+        end
+        if state.originalPlaybackRate then npc:SetPlaybackRate(state.originalPlaybackRate) end
+    end
+
     function NPCROAM.UnassignNPC(npc)
         if not IsValid(npc) then return end
+        local state = NPCROAM.Active[npc]
+        restoreNPCAnimation(npc, state)
         NPCROAM.Active[npc] = nil
         npc.NPCROAM_Route = nil
     end
@@ -242,16 +256,12 @@ if SERVER then
         npc:SetAngles(Angle(0, direction:Angle().y, 0))
         npc:SetPos(floorPos)
 
-        -- Use a walk activity when the NPC exposes one, so direct movement
-        -- still looks like walking rather than sliding.
-        if not state.walkSequence and npc.SelectWeightedSequence then
-            local sequence = npc:SelectWeightedSequence(ACT_WALK)
-            if sequence and sequence >= 0 then
-                state.walkSequence = sequence
-                npc:ResetSequence(sequence)
-            end
+        -- Use the model's activity system rather than forcing a guessed
+        -- sequence index. Different NPC models have different sequence layouts.
+        if npc.SetActivity and ACT_WALK and state.currentActivity ~= ACT_WALK then
+            npc:SetActivity(ACT_WALK)
+            state.currentActivity = ACT_WALK
         end
-        if npc.SetPlaybackRate then npc:SetPlaybackRate(1) end
 
         state.lastPosition = floorPos
         state.stuckSince = CurTime()
@@ -278,6 +288,7 @@ if SERVER then
                 NPCROAM.Active[npc] = nil
             elseif isHostileToPlayers(npc) then
                 -- Stop issuing roam schedules as soon as this NPC becomes hostile.
+                restoreNPCAnimation(npc, state)
                 NPCROAM.Active[npc] = nil
                 npc.NPCROAM_Route = nil
             elseif state.mode == "random" then
