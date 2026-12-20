@@ -3,7 +3,7 @@ if SERVER then
 end
 
 NPCROAM = NPCROAM or {}
-NPCROAM.Version = "1.0.1"
+NPCROAM.Version = "1.1.0"
 NPCROAM.Routes = NPCROAM.Routes or {}
 NPCROAM.Active = NPCROAM.Active or {}
 
@@ -160,8 +160,12 @@ if SERVER then
             index = 1,
             nextMove = 0,
             lastPosition = npc:GetPos(),
-            stuckSince = CurTime()
+            stuckSince = CurTime(),
+            speed = 105
         }
+        -- Clear any previous engine schedule. Route movement is driven directly
+        -- by collision-checked hull traces and does not require a navmesh.
+        if npc.SetSchedule and SCHED_NONE then npc:SetSchedule(SCHED_NONE) end
         npc.NPCROAM_Route = routeName
         return true
     end
@@ -172,12 +176,86 @@ if SERVER then
         npc.NPCROAM_Route = nil
     end
 
-    local function moveNPC(npc, state, point)
-        npc:SetLastPosition(point)
-        npc:SetSchedule(SCHED_FORCED_GO_RUN or SCHED_FORCED_GO)
-        state.lastPosition = npc:GetPos()
+    -- Find walkable ground beneath a candidate position. This uses world
+    -- collision traces, not navmesh areas or node graphs.
+    local function groundPosition(npc, position)
+        local startPos = position + Vector(0, 0, 48)
+        local tr = util.TraceLine({
+            start = startPos,
+            endpos = position - Vector(0, 0, 160),
+            filter = npc,
+            mask = MASK_NPCSOLID
+        })
+        if not tr.Hit or tr.HitSky then return nil end
+        return tr.HitPos + Vector(0, 0, 2)
+    end
+
+    local function moveNPC(npc, state, target, deltaTime)
+        local current = npc:GetPos()
+        local destination = groundPosition(npc, target)
+        if not destination then
+            state.nextMove = CurTime() + 0.5
+            return
+        end
+
+        local offset = destination - current
+        local horizontal = Vector(offset.x, offset.y, 0)
+        local distance = horizontal:Length()
+        if distance <= 24 then
+            state.index = state.index + 1
+            local points = NPCROAM.Routes[state.route] or {}
+            if state.index > #points then state.index = 1 end
+            state.nextMove = CurTime() + 0.05
+            return
+        end
+
+        local direction = horizontal:GetNormalized()
+        local stepDistance = math.min(distance, state.speed * math.min(deltaTime or 0.1, 0.15))
+        local candidate = current + direction * stepDistance
+        local floorPos = groundPosition(npc, candidate)
+        if not floorPos then
+            state.blockedSince = state.blockedSince or CurTime()
+            state.nextMove = CurTime() + 0.1
+            return
+        end
+
+        -- A swept NPC-sized hull prevents walking through walls, props, and
+        -- other solid map geometry while keeping movement independent of navmesh.
+        local mins, maxs = npc:OBBMins(), npc:OBBMaxs()
+        local lift = Vector(0, 0, 4)
+        local hull = util.TraceHull({
+            start = current + lift,
+            endpos = floorPos + lift,
+            mins = mins,
+            maxs = maxs,
+            filter = npc,
+            mask = MASK_NPCSOLID
+        })
+
+        if hull.Hit then
+            state.blockedSince = state.blockedSince or CurTime()
+            state.nextMove = CurTime() + 0.1
+            return
+        end
+
+        state.blockedSince = nil
+        npc:SetAngles(Angle(0, direction:Angle().y, 0))
+        npc:SetPos(floorPos)
+
+        -- Use a walk activity when the NPC exposes one, so direct movement
+        -- still looks like walking rather than sliding.
+        if not state.walkSequence and npc.SelectWeightedSequence then
+            local sequence = npc:SelectWeightedSequence(ACT_WALK)
+            if sequence and sequence >= 0 then
+                state.walkSequence = sequence
+                npc:ResetSequence(sequence)
+            end
+        end
+        if npc.SetPlaybackRate then npc:SetPlaybackRate(1) end
+
+        state.lastPosition = floorPos
         state.stuckSince = CurTime()
-        state.nextMove = CurTime() + 0.75
+        state.nextMove = CurTime() + 0.05
     end
 
     hook.Add("OnEntityCreated", "NPCROAM_AutoAssign", function(ent)
@@ -219,18 +297,17 @@ if SERVER then
                         target = points[1]
                     end
 
-                    if npc:GetPos():DistToSqr(target) <= 90 * 90 then
+                    if npc:GetPos():DistToSqr(target) <= 24 * 24 then
                         state.index = state.index + 1
                         if state.index > #points then state.index = 1 end
-                        target = points[state.index]
-                        state.nextMove = CurTime() + 1.25
-                    elseif npc:GetPos():DistToSqr(state.lastPosition) < 18 * 18 and CurTime() - state.stuckSince > 8 then
-                        -- Skip a blocked waypoint rather than repeatedly issuing an impossible move.
-                        state.index = state.index + 1
-                        if state.index > #points then state.index = 1 end
-                        state.nextMove = CurTime() + 0.5
+                        state.nextMove = CurTime() + 0.05
                     else
-                        moveNPC(npc, state, target)
+                        moveNPC(npc, state, target, 0.1)
+                        -- If geometry blocks this segment, keep the NPC at the
+                        -- obstruction instead of skipping ahead to a different point.
+                        if state.blockedSince and CurTime() - state.blockedSince > 12 then
+                            state.nextMove = CurTime() + 1
+                        end
                     end
                 end
             end
