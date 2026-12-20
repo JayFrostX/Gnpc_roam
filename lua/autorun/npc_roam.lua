@@ -140,67 +140,35 @@ if SERVER then
         return chosenName
     end
 
-    -- Preserve and restore the exact sequence used by each NPC model.
-    -- Direct SetPos movement does not drive Source's normal locomotion state,
-    -- so routed NPCs need their model's actual walk sequence selected explicitly.
-    local function captureNPCAnimation(npc)
-        return {
-            originalActivity = npc:GetActivity(),
-            originalSequence = npc:GetSequence(),
-            originalCycle = npc:GetCycle(),
-            originalPlaybackRate = npc:GetPlaybackRate(),
-            originalAutomaticFrameAdvance = npc.AutomaticFrameAdvance
-        }
-    end
-
-    local function restoreNPCAnimation(npc, state)
-        if not IsValid(npc) or not state then return end
-
-        if state.originalSequence and state.originalSequence >= 0 then
-            npc:ResetSequence(state.originalSequence)
-            if state.originalCycle then npc:SetCycle(state.originalCycle) end
-        elseif state.originalActivity and npc.SetActivity then
-            npc:SetActivity(state.originalActivity)
-        end
-
-        if state.originalPlaybackRate ~= nil then
-            npc:SetPlaybackRate(state.originalPlaybackRate)
-        end
-        if npc.SetAutomaticFrameAdvance and state.originalAutomaticFrameAdvance ~= nil then
-            npc:SetAutomaticFrameAdvance(state.originalAutomaticFrameAdvance)
-        end
-    end
-
-    local function startWalkAnimation(npc, state)
-        if state.walkSequenceSet then return end
-
-        local sequence = -1
-        if npc.SelectWeightedSequence and ACT_WALK then
-            sequence = npc:SelectWeightedSequence(ACT_WALK) or -1
-        end
-
-        if sequence >= 0 then
-            npc:ResetSequence(sequence)
-            npc:SetCycle(0)
-            npc:SetPlaybackRate(1)
-            if npc.SetAutomaticFrameAdvance then
-                npc:SetAutomaticFrameAdvance(true)
-            end
-            state.walkSequenceSet = true
-            state.walkSequence = sequence
-        elseif npc.SetActivity and ACT_WALK then
-            -- Fallback for scripted NPCs whose models do not expose a walk sequence.
-            npc:SetActivity(ACT_WALK)
-        end
-    end
-
-    -- NPCs without an assigned route use the engine's idle-wander schedule.
+    -- Let Source's NPC navigator perform all route movement. This preserves
+    -- each model's native locomotion, turning, and animation behavior.
     function NPCROAM.StartRandomRoam(npc)
         if not isRoamableNPC(npc) then return false end
-        restoreNPCAnimation(npc, NPCROAM.Active[npc])
         NPCROAM.Active[npc] = { mode = "random", nextMove = 0 }
         npc.NPCROAM_Route = nil
         return true
+    end
+
+    local function issueRouteWaypoint(npc, state)
+        local points = NPCROAM.Routes[state.route]
+        if not points or #points == 0 then return false end
+
+        local target = points[state.index]
+        if not target then
+            state.index = 1
+            target = points[1]
+        end
+
+        -- SCHED_FORCED_GO asks the engine navigator to walk to the supplied
+        -- last position using the NPC's own locomotion and animation system.
+        if npc.SetLastPosition and npc.SetSchedule and SCHED_FORCED_GO then
+            npc:SetLastPosition(target)
+            npc:SetSchedule(SCHED_FORCED_GO)
+            state.lastCommand = CurTime()
+            return true
+        end
+
+        return false
     end
 
     function NPCROAM.AssignNPC(npc, routeName)
@@ -209,120 +177,25 @@ if SERVER then
         local points = NPCROAM.Routes[routeName]
         if not points or #points == 0 then return false end
 
-        local previousState = NPCROAM.Active[npc]
-        local animation = previousState and previousState.originalSequence ~= nil
-            and previousState
-            or captureNPCAnimation(npc)
-
-        restoreNPCAnimation(npc, previousState)
         NPCROAM.Active[npc] = {
             mode = "route",
             route = routeName,
             index = 1,
             nextMove = 0,
-            lastPosition = npc:GetPos(),
-            stuckSince = CurTime(),
-            speed = 105,
-            originalActivity = animation.originalActivity,
-            originalSequence = animation.originalSequence,
-            originalCycle = animation.originalCycle,
-            originalPlaybackRate = animation.originalPlaybackRate,
-            originalAutomaticFrameAdvance = animation.originalAutomaticFrameAdvance
+            lastCommand = 0
         }
-
-        -- Prevent the NPC's old AI schedule from immediately replacing our
-        -- explicitly selected model walk sequence.
-        if npc.SetSchedule and SCHED_NONE then npc:SetSchedule(SCHED_NONE) end
-        startWalkAnimation(npc, NPCROAM.Active[npc])
         npc.NPCROAM_Route = routeName
-        return true
+        return issueRouteWaypoint(npc, NPCROAM.Active[npc])
     end
 
     function NPCROAM.UnassignNPC(npc)
         if not IsValid(npc) then return end
-        local state = NPCROAM.Active[npc]
-        restoreNPCAnimation(npc, state)
         NPCROAM.Active[npc] = nil
         npc.NPCROAM_Route = nil
-    end
-
-    -- Find walkable ground beneath a candidate position. This uses world
-    -- collision traces, not navmesh areas or node graphs.
-    local function groundPosition(npc, position)
-        local startPos = position + Vector(0, 0, 48)
-        local tr = util.TraceLine({
-            start = startPos,
-            endpos = position - Vector(0, 0, 160),
-            filter = npc,
-            mask = MASK_NPCSOLID
-        })
-        if not tr.Hit or tr.HitSky then return nil end
-        return tr.HitPos + Vector(0, 0, 2)
-    end
-
-    local function moveNPC(npc, state, target, deltaTime)
-        local current = npc:GetPos()
-        local destination = groundPosition(npc, target)
-        if not destination then
-            state.nextMove = CurTime() + 0.5
-            return
+        -- Do not reset the NPC's sequence or activity. Its own AI regains control.
+        if npc.SetSchedule and SCHED_IDLE_STAND then
+            npc:SetSchedule(SCHED_IDLE_STAND)
         end
-
-        local offset = destination - current
-        local horizontal = Vector(offset.x, offset.y, 0)
-        local distance = horizontal:Length()
-        if distance <= 24 then
-            state.index = state.index + 1
-            local points = NPCROAM.Routes[state.route] or {}
-            if state.index > #points then state.index = 1 end
-            state.nextMove = CurTime() + 0.05
-            return
-        end
-
-        local direction = horizontal:GetNormalized()
-        local stepDistance = math.min(distance, state.speed * math.min(deltaTime or 0.1, 0.15))
-        local candidate = current + direction * stepDistance
-        local floorPos = groundPosition(npc, candidate)
-        if not floorPos then
-            state.blockedSince = state.blockedSince or CurTime()
-            state.nextMove = CurTime() + 0.1
-            return
-        end
-
-        -- A swept NPC-sized hull prevents walking through walls, props, and
-        -- other solid map geometry while keeping movement independent of navmesh.
-        local mins, maxs = npc:OBBMins(), npc:OBBMaxs()
-        local lift = Vector(0, 0, 4)
-        local hull = util.TraceHull({
-            start = current + lift,
-            endpos = floorPos + lift,
-            mins = mins,
-            maxs = maxs,
-            filter = npc,
-            mask = MASK_NPCSOLID
-        })
-
-        if hull.Hit then
-            state.blockedSince = state.blockedSince or CurTime()
-            state.nextMove = CurTime() + 0.1
-            return
-        end
-
-        state.blockedSince = nil
-        npc:SetAngles(Angle(0, direction:Angle().y, 0))
-        npc:SetPos(floorPos)
-
-        -- Reassert the model-specific walk sequence if an NPC AI update replaced it.
-        if not state.walkSequenceSet or npc:GetSequence() ~= state.walkSequence then
-            state.walkSequenceSet = false
-            startWalkAnimation(npc, state)
-        end
-        if npc.SetAutomaticFrameAdvance then npc:SetAutomaticFrameAdvance(true) end
-        npc:SetPlaybackRate(1)
-
-        state.lastPosition = floorPos
-        state.stuckSince = CurTime()
-        state.nextMove = CurTime() + 0.05
     end
 
     hook.Add("OnEntityCreated", "NPCROAM_AutoAssign", function(ent)
@@ -344,8 +217,7 @@ if SERVER then
             if not IsValid(npc) or npc:Health() <= 0 then
                 NPCROAM.Active[npc] = nil
             elseif isHostileToPlayers(npc) then
-                -- Stop issuing roam schedules as soon as this NPC becomes hostile.
-                restoreNPCAnimation(npc, state)
+                -- Immediately stop controlling an NPC that enters combat.
                 NPCROAM.Active[npc] = nil
                 npc.NPCROAM_Route = nil
             elseif state.mode == "random" then
@@ -365,17 +237,19 @@ if SERVER then
                         target = points[1]
                     end
 
-                    if npc:GetPos():DistToSqr(target) <= 24 * 24 then
+                    -- Advance only after the engine navigator has brought the
+                    -- NPC close to the current waypoint.
+                    if npc:GetPos():DistToSqr(target) <= 56 * 56 then
                         state.index = state.index + 1
                         if state.index > #points then state.index = 1 end
-                        state.nextMove = CurTime() + 0.05
+                        state.nextMove = CurTime() + 0.15
+                        issueRouteWaypoint(npc, state)
+                    elseif CurTime() - (state.lastCommand or 0) > 4 then
+                        -- Re-issue if the engine schedule ended or was replaced.
+                        issueRouteWaypoint(npc, state)
+                        state.nextMove = CurTime() + 1
                     else
-                        moveNPC(npc, state, target, 0.05)
-                        -- If geometry blocks this segment, keep the NPC at the
-                        -- obstruction instead of skipping ahead to a different point.
-                        if state.blockedSince and CurTime() - state.blockedSince > 12 then
-                            state.nextMove = CurTime() + 1
-                        end
+                        state.nextMove = CurTime() + 0.5
                     end
                 end
             end
