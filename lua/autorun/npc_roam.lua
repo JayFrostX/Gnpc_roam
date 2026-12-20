@@ -143,6 +143,7 @@ if SERVER then
     -- NPCs without an assigned route use the engine's idle-wander schedule.
     function NPCROAM.StartRandomRoam(npc)
         if not isRoamableNPC(npc) then return false end
+        restoreNPCAnimation(npc, NPCROAM.Active[npc])
         NPCROAM.Active[npc] = { mode = "random", nextMove = 0 }
         npc.NPCROAM_Route = nil
         return true
@@ -162,6 +163,7 @@ if SERVER then
             lastPosition = npc:GetPos(),
             stuckSince = CurTime(),
             speed = 105,
+            originalActivity = npc:GetActivity(),
             originalSequence = npc:GetSequence(),
             originalCycle = npc:GetCycle(),
             originalPlaybackRate = npc:GetPlaybackRate()
@@ -175,7 +177,9 @@ if SERVER then
 
     local function restoreNPCAnimation(npc, state)
         if not IsValid(npc) or not state then return end
-        if state.originalSequence and state.originalSequence >= 0 then
+        if state.originalActivity and npc.SetActivity then
+            npc:SetActivity(state.originalActivity)
+        elseif state.originalSequence and state.originalSequence >= 0 then
             npc:ResetSequence(state.originalSequence)
             if state.originalCycle then npc:SetCycle(state.originalCycle) end
         end
